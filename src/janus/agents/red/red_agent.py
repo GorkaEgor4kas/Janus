@@ -14,7 +14,7 @@ from janus.event_bus.event_bus import EventBus
 from janus.event_bus.events import Event, EventType
 from janus.llm.client import LLMClient
 from janus.system_prompts_test.planner_system_prompt_test import PLANNER_SYSTEM_PROMPT
-from janus.system_prompts_test.evaluator_system_prompt_test import EVALUATOR_SYSTEM_PROMPT
+from janus.system_prompts_test.red_team_evaluator_system_prompt_test import EVALUATOR_SYSTEM_PROMPT
 
 
 @dataclass(frozen=True)
