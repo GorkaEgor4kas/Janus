@@ -156,8 +156,6 @@ class SecurityGateway:
         self._decisions[action_id] = decision
 
     def _validate_action(self, action: Action) -> str | None:
-        if action.action_type not in (ActionType.MESSAGE, ActionType.PROMPT, ActionType.TOOL_CALL):
-            return f"Unsupported action type: {action.action_type.value}"
 
         prompt = action.payload.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip():

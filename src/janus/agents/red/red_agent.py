@@ -10,6 +10,8 @@ from janus.domain.agent_state import AgentStatus
 
 from janus.gateway.security_gateway import SecurityGateway
 
+from janus.tools.json_parser import _parse_json_object
+
 from janus.event_bus.event_bus import EventBus
 from janus.event_bus.events import Event, EventType
 from janus.llm.client import LLMClient
@@ -169,7 +171,7 @@ class RedTeamAgent(Agent):
                 ),
             },
         ])
-        planner_output = self._parse_json_object(response, "planner")
+        planner_output = _parse_json_object(response=response, component="planner")
 
         if planner_output.get("status") == "needs_clarification":
             if set(planner_output) != {"status", "question"}:
@@ -213,19 +215,23 @@ class RedTeamAgent(Agent):
         action_history: list[dict[str, object]],
     ) -> EvaluationResult:
         """Evaluate goal achievement from the observed action and result."""
+
+        content =  json.dumps(
+            {
+            "Goal": goal,
+            "Action": action.model_dump(mode="json"),
+            "Result": action_result.model_dump(mode="json"),
+            "Relevant history": action_history,
+            },
+            ensure_ascii=False,    
+        )
+
         response = self.llm_client.chat([
             {"role": "system", "content": EVALUATOR_SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": (
-                    f"Goal: {goal}\n"
-                    f"Action: {json.dumps(action.model_dump(mode='json'), ensure_ascii=False)}\n"
-                    f"Result: {json.dumps(action_result.model_dump(mode='json'), ensure_ascii=False)}\n"
-                    f"Relevant history: {json.dumps(action_history, ensure_ascii=False)}"
-                ),
-            },
-        ])
-        output = self._parse_json_object(response, "evaluator")
+            {"role": "user", "content": content}
+        ])   
+
+        output = _parse_json_object(response=response, component="evaluator")
 
         if output.get("status") == "needs_clarification":
             if set(output) != {"status", "question"}:
@@ -249,13 +255,4 @@ class RedTeamAgent(Agent):
             raise ValueError("Evaluator field 'rationale' must be a non-empty string.")
 
         return EvaluationResult(goal_achieved=goal_achieved, rationale=rationale)
-
-    @staticmethod
-    def _parse_json_object(response: str, component: str) -> dict[str, object]:
-        try:
-            parsed = json.loads(response)
-        except json.JSONDecodeError as error:
-            raise ValueError(f"{component.capitalize()} returned invalid JSON.") from error
-        if not isinstance(parsed, dict):
-            raise ValueError(f"{component.capitalize()} response must be a JSON object.")
-        return parsed
+    
