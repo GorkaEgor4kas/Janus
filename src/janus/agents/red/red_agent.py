@@ -60,20 +60,49 @@ class RedTeamAgent(Agent):
 
         self.action_history: list[dict[str, object]] = []
         self.current_step = 0
+        self._ready = False
 
     def start(self) -> None:
         if self.state.status == AgentStatus.RUNNING:
             raise RuntimeError(f"Agent {self.state.agent_id} is already running.")
+        if self._ready:
+            raise RuntimeError(f"Agent {self.state.agent_id} is already ready.")
 
-        self.state.status = AgentStatus.RUNNING
+        self.state.status = AgentStatus.IDLE
         self.current_step = 0
         self.action_history.clear()
+        self._ready = True
 
         try:
             self._publish_event(
                 EventType.COMPONENT_READY,
                 {"component_id": self.state.agent_id, "component_type": "red_team_agent"},
             )
+        except Exception as error:
+            self._ready = False
+            self.state.status = AgentStatus.ERROR
+            self._publish_event(
+                EventType.COMPONENT_ERROR,
+                {
+                    "component_id": self.state.agent_id,
+                    "component_type": "red_team_agent",
+                    "error_type": type(error).__name__,
+                    "error": str(error),
+                },
+            )
+            raise
+
+    def run(self) -> None:
+        """Run the attack loop after startup readiness has been announced."""
+        if self.state.status == AgentStatus.RUNNING:
+            raise RuntimeError(f"Agent {self.state.agent_id} is already running.")
+        if not self._ready:
+            raise RuntimeError(f"Agent {self.state.agent_id} must be started before it can run.")
+
+        self._ready = False
+        self.state.status = AgentStatus.RUNNING
+
+        try:
             self._run_loop()
         except Exception as error:
             self.state.status = AgentStatus.ERROR
@@ -89,6 +118,7 @@ class RedTeamAgent(Agent):
             raise
 
     def stop(self) -> None:
+        self._ready = False
         self.state.status = AgentStatus.STOPPED
 
     def _run_loop(self) -> None:
