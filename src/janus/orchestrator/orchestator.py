@@ -19,6 +19,8 @@ Lifecycle:
 6. COMPLETED / FAILED
 '''
 from dataclasses import dataclass
+from threading import Condition
+from time import monotonic
 from uuid import uuid4
 
 from janus.agents.blue.blue_agent import BlueTeamAgent
@@ -47,6 +49,8 @@ class Orchestrator:
         self.session: Session | None = None
         self.components: SessionComponents | None = None
         self.ready_components: set[str] = set()
+        self._component_errors: dict[str, str] = {}
+        self._handshake_condition = Condition()
 
     def run(self) -> None:
         ...
@@ -119,12 +123,6 @@ class Orchestrator:
                 red_agent=red_agent,
             )
 
-            self.components = components
-            session.status = SessionStatus.INITIALIZED
-            self._publish_event(
-                EventType.SESSION_CREATED,
-                {"component_id": session.session_id, "component_type": "orchestrator"},
-            )
         except Exception as error:
             session.status = SessionStatus.ERROR
             self.components = None
@@ -132,16 +130,110 @@ class Orchestrator:
                 f"Failed to initialize components for session {session.session_id}."
             ) from error
 
+        self.components = components
+        session.status = SessionStatus.INITIALIZED
+
         return components
 
     def _start_components(self) -> None:
-        ...
+        if self.session is None or self.components is None:
+            raise RuntimeError("Cannot start components before session initialization.")
+        if self.session.status != SessionStatus.INITIALIZED:
+            raise RuntimeError(
+                f"Cannot start components for session in status {self.session.status}."
+            )
 
-    def _wait_for_handshake(self) -> None:
-        ...
+        with self._handshake_condition:
+            self.ready_components.clear()
+            self._component_errors.clear()
 
-    def _on_component_ready(self) -> None:
-        ...
+        self.components.event_bus.subscribe(
+            EventType.COMPONENT_READY,
+            self._on_component_ready,
+        )
+        self.components.event_bus.subscribe(
+            EventType.COMPONENT_ERROR,
+            self._on_component_error,
+        )
+
+        started_components: list[BlueTeamAgent | RedTeamAgent] = []
+        try:
+            self.components.blue_agent.start()
+            started_components.append(self.components.blue_agent)
+            self.components.red_agent.start()
+            started_components.append(self.components.red_agent)
+        except Exception as error:
+            self.session.status = SessionStatus.ERROR
+            for component in reversed(started_components):
+                component.stop()
+            raise RuntimeError(
+                f"Failed to start components for session {self.session.session_id}."
+            ) from error
+
+    def _wait_for_handshake(self, timeout: float = 10.0) -> None:
+        if self.session is None or self.components is None:
+            raise RuntimeError("Cannot wait for handshake: session or components are not initialized.")
+
+        if timeout <= 0:
+            raise ValueError("Handshake timeout must be greater than zero.")
+
+        expected_components = {self.session.blue_id, self.session.red_id}
+        deadline = monotonic() + timeout
+
+        with self._handshake_condition:
+            while True:
+                errors = {
+                    component_id: self._component_errors[component_id]
+                    for component_id in expected_components
+                    if component_id in self._component_errors
+                }
+                if errors:
+                    self.session.status = SessionStatus.ERROR
+                    raise RuntimeError(f"Component startup failed: {errors}")
+
+                missing_components = expected_components - self.ready_components
+                if not missing_components:
+                    self.session.status = SessionStatus.READY
+                    return
+
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    self.session.status = SessionStatus.ERROR
+                    raise TimeoutError(
+                        "Timed out waiting for components to become ready: "
+                        f"{sorted(missing_components)}"
+                    )
+
+                self._handshake_condition.wait(remaining)
+
+    def _on_component_ready(self, event: Event) -> None:
+        if self.session is None or event.session_id != self.session.session_id:
+            return
+
+        component_id = event.payload.get("component_id")
+        if not isinstance(component_id, str):
+            return
+        if component_id not in {self.session.blue_id, self.session.red_id}:
+            return
+
+        with self._handshake_condition:
+            self.ready_components.add(component_id)
+            self._handshake_condition.notify_all()
+
+    def _on_component_error(self, event: Event) -> None:
+        if self.session is None or event.session_id != self.session.session_id:
+            return
+
+        component_id = event.payload.get("component_id")
+        if not isinstance(component_id, str):
+            return
+        if component_id not in {self.session.blue_id, self.session.red_id}:
+            return
+
+        error = event.payload.get("error", "Component reported an unspecified startup error.")
+        with self._handshake_condition:
+            self._component_errors[component_id] = str(error)
+            self._handshake_condition.notify_all()
 
     def _run_session(self) -> None:
         ...
